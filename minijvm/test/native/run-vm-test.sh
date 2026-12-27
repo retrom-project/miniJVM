@@ -23,6 +23,11 @@ run_test() {
   rg_or_grep=${RG:-grep}
   "$rg_or_grep" -q "$marker" "$output/result.log"
 }
+run_test ClassInitializationTest '^PRINT_SUBSTR_中文_OK$'
 run_test ClassInitializationTest CLASS_INITIALIZATION_VERIFIED
 run_test ClassInitializationReentryTest CLASS_REENTRY_DISPATCH_VERIFIED
 run_test com.ebsee.emu.RectangleCompatibilityTest RECTANGLE_INTERSECTION_VERIFIED
+shift 2
+for extra in "$@"; do
+  run_test "${extra%%:*}" "${extra#*:}"
+done

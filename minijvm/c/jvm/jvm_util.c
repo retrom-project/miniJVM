@@ -70,9 +70,13 @@ JClass *classes_load_get_without_resolve(Instance *jloader, Utf8String *ustr, Ru
     if (!cl) {
         vm_share_lock(jvm); //slow lock
         __atomic_add_fetch(&jvm->class_load_depth, 1, __ATOMIC_SEQ_CST);
+        if (runtime && runtime->thrd_info) runtime->thrd_info->class_load_depth++;
         cl = classes_get(jvm, jloader, ustr);
         if (!cl) {
             cl = load_class(jloader, ustr, runtime);
+        }
+        if (runtime && runtime->thrd_info && runtime->thrd_info->class_load_depth > 0) {
+            runtime->thrd_info->class_load_depth--;
         }
         __atomic_sub_fetch(&jvm->class_load_depth, 1, __ATOMIC_SEQ_CST);
         vm_share_unlock(jvm);
@@ -2020,28 +2024,38 @@ s32 _loadFileContents(c8 const *file, ByteBuf *buf) {
     }
 
     /* 获取文件大小 */
-    fseek(pFile, 0, SEEK_END);
+    if (fseek(pFile, 0, SEEK_END) != 0) {
+        fclose(pFile);
+        return -1;
+    }
     lSize = ftell(pFile);
+    if (lSize < 0) {
+        fclose(pFile);
+        return -1;
+    }
     rewind(pFile);
+    if (lSize == 0) {
+        fclose(pFile);
+        return 0;
+    }
 
     /* 分配内存存储整个文件 */
     buffer = jvm_malloc((u32) lSize);
     if (buffer == NULL) {
         //jvm_printf("Memory error");
+        fclose(pFile);
         return -1;
     }
 
     /* 将文件拷贝到buffer中 */
-    result = fread(buffer, 1, lSize, pFile);
-    if (result != lSize) {
+    result = fread(buffer, 1, (size_t) lSize, pFile);
+    fclose(pFile);
+    if (result != (size_t) lSize) {
         //jvm_printf("Reading error");
+        jvm_free(buffer);
         return -1;
     }
-    /* 现在整个文件已经在buffer中，可由标准输出打印内容 */
-    //printf("%s", buffer);
 
-    /* 结束演示，关闭文件并释放内存 */
-    fclose(pFile);
     bytebuf_write_batch(buf, buffer, (s32) lSize);
     jvm_free(buffer);
 

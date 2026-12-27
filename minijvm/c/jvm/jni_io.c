@@ -22,10 +22,12 @@ extern "C" {
  * native I/O belongs in this scope: Java allocation/field writes resume after
  * the safepoint. JNI parameters and any result arrays remain rooted. */
 #define JNI_BLOCKING_IO(runtime, operation) do { \
-    const u8 was_blocking = (runtime)->thrd_info->is_blocking; \
-    jthread_block_enter(runtime); \
+    Runtime *const jni_io_rt = (runtime); \
+    const u8 jni_io_can_block = (jni_io_rt && jni_io_rt->thrd_info) ? 1 : 0; \
+    const u8 jni_io_was_blocking = jni_io_can_block ? jni_io_rt->thrd_info->is_blocking : 1; \
+    if (jni_io_can_block) jthread_block_enter(jni_io_rt); \
     operation; \
-    if (!was_blocking) jthread_block_exit(runtime); \
+    if (jni_io_can_block && !jni_io_was_blocking) jthread_block_exit(jni_io_rt); \
 } while (0)
 
 #define  SOCK_OP_TYPE_NON_BLOCK   0
@@ -791,8 +793,7 @@ s32 isDir(Utf8String *path) {
     ByteBuf *platformPath = bytebuf_create(0);
     conv_utf8_2_platform_encoding(platformPath, path);
     struct stat buf;
-    stat(platformPath->buf, &buf);
-    s32 a = S_ISDIR(buf.st_mode);
+    s32 a = (stat(platformPath->buf, &buf) == 0) ? S_ISDIR(buf.st_mode) : 0;
     bytebuf_destroy(platformPath);
     return a;
 }
@@ -1046,21 +1047,23 @@ s32 org_mini_fs_InnerFile_setLength0(Runtime *runtime, JClass *clazz) {
     s64 filelen = l2d.l;
     s32 ret = 0;
     if (fd) {
-        s64 pos;
+        s64 cur_len = -1;
         JNI_BLOCKING_IO(runtime, ret = fseek(fd, 0, SEEK_END));
         if (!ret) {
-            JNI_BLOCKING_IO(runtime, ret = ftell(fd));
-            if (!ret) {
-                if (filelen < pos) {
+            JNI_BLOCKING_IO(runtime, cur_len = ftell(fd));
+            if (cur_len >= 0) {
+                if (filelen < cur_len) {
                     JNI_BLOCKING_IO(runtime, os_set_file_length(fd, filelen));
                 } else {
                     u8 d = 0;
-                    s64 i, imax = filelen - pos;
+                    s64 i, imax = filelen - cur_len;
                     for (i = 0; i < imax; i++) {
                         JNI_BLOCKING_IO(runtime, fwrite(&d, 1, 1, fd));
                     }
                     JNI_BLOCKING_IO(runtime, fflush(fd));
                 }
+            } else {
+                ret = -1;
             }
         }
     }
@@ -1105,7 +1108,6 @@ s32 org_mini_fs_InnerFile_loadFS(Runtime *runtime, JClass *clazz) {
         } else {
             s32 state;
             JNI_BLOCKING_IO(runtime, state = stat(platformPath->buf, &buf));
-            s32 a = S_ISDIR(buf.st_mode);
             if (state == 0) {
                 c8 *className = "org/mini/fs/InnerFileStat";
                 c8 *ptr;
@@ -1382,12 +1384,14 @@ s32 org_mini_fs_InnerFile_delete0(Runtime *runtime, JClass *clazz) {
         conv_utf8_2_platform_encoding(platformPath, filepath);
 
         struct stat buf;
-        JNI_BLOCKING_IO(runtime, stat(platformPath->buf, &buf));
-        s32 a = S_ISDIR(buf.st_mode);
-        if (a) {
-            JNI_BLOCKING_IO(runtime, ret = rmdir(platformPath->buf));
-        } else {
-            JNI_BLOCKING_IO(runtime, ret = remove(platformPath->buf));
+        s32 st;
+        JNI_BLOCKING_IO(runtime, st = stat(platformPath->buf, &buf));
+        if (st == 0) {
+            if (S_ISDIR(buf.st_mode)) {
+                JNI_BLOCKING_IO(runtime, ret = rmdir(platformPath->buf));
+            } else {
+                JNI_BLOCKING_IO(runtime, ret = remove(platformPath->buf));
+            }
         }
         push_int(runtime->stack, ret);
 

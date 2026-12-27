@@ -51,6 +51,9 @@ public final class ClassInitializationTest {
         try { int ignored = Broken.value; } catch (NoClassDefFoundError expected) { failed = true; }
         if (!failed) throw new AssertionError("failed class was initialized again");
         System.gc();
+        // Verify PrintStream.printImpl honors String offset/count and UTF-8 encoding.
+        String sliced = "BAD_PREFIX_PRINT_SUBSTR_中文_OK_BAD_SUFFIX".substring(11, 29);
+        System.out.println(sliced);
         System.out.println("CLASS_INITIALIZATION_VERIFIED");
     }
 }

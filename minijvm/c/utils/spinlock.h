@@ -21,6 +21,9 @@ extern "C" {
 
 #include "tinycthread.h"
 #include "d_type.h"  // Include d_type.h for type definitions
+#if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
+#include <emscripten/threading.h>
+#endif
 
 #define MAX_SPIN 1024
 
@@ -151,13 +154,54 @@ static inline s32 atomic_sub(volatile s32 *ptr, s32 val) {
 #define ETIMEDOUT 110 // POSIX 超时错误码
 #endif
 
+static inline void _spin_yield(void) {
+#if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
+    if (emscripten_is_main_runtime_thread()) {
+        emscripten_main_thread_process_queued_calls();
+    }
+#endif
+    thrd_yield();
+}
+
+static inline s32 _spin_load_i32(volatile s32 *ptr) {
+#if defined(__GNUC__)
+    return __atomic_load_n(ptr, __ATOMIC_ACQUIRE);
+#else
+    return *ptr;
+#endif
+}
+
+static inline void _spin_store_i32(volatile s32 *ptr, s32 val) {
+#if defined(__GNUC__)
+    __atomic_store_n(ptr, val, __ATOMIC_RELEASE);
+#else
+    *ptr = val;
+    MEMORY_BARRIER();
+#endif
+}
+
+static inline int _spin_is_owner(volatile spinlock_t *lock) {
+    if (!_spin_load_i32(&lock->owner_valid)) return 0;
+#if defined(_TTHREAD_WIN32_)
+    return lock->owner_tid == GetCurrentThreadId();
+#elif defined(__GNUC__)
+    thrd_t current = thrd_current();
+    thrd_t owner = __atomic_load_n(&lock->owner, __ATOMIC_ACQUIRE);
+    return thrd_equal(owner, current);
+#else
+    return thrd_equal(lock->owner, thrd_current());
+#endif
+}
+
 static inline int spin_init(volatile spinlock_t *lock, s32 pshared) {
     (void) pshared;
-    lock->lock = 0;
-    lock->count = 0;
-    lock->owner_valid = 0;
+    _spin_store_i32(&lock->lock, 0);
+    _spin_store_i32(&lock->count, 0);
+    _spin_store_i32(&lock->owner_valid, 0);
 #if defined(_TTHREAD_WIN32_)
     lock->owner_tid = 0;
+#elif defined(__GNUC__)
+    __atomic_store_n(&lock->owner, (thrd_t) 0, __ATOMIC_RELEASE);
 #else
     lock->owner = (thrd_t) 0;
 #endif
@@ -172,81 +216,61 @@ static inline int spin_destroy(spinlock_t *lock) {
 static inline int spin_lock(volatile spinlock_t *lock) {
     s32 spins = 0;
     for (;;) {
-        if (lock->owner_valid) {
-#if defined(_TTHREAD_WIN32_)
-            if (lock->owner_tid == GetCurrentThreadId()) {
-                ATOMIC_INC(&lock->count);
-                return 0;
-            }
-#else
-            if (thrd_equal(lock->owner, thrd_current())) {
-                ATOMIC_INC(&lock->count);
-                return 0;
-            }
-#endif
+        if (_spin_is_owner(lock)) {
+            ATOMIC_INC(&lock->count);
+            return 0;
         }
         if (ATOMIC_CAS(&lock->lock, 0, 1)) {
 #if defined(_TTHREAD_WIN32_)
             lock->owner_tid = GetCurrentThreadId();
+#elif defined(__GNUC__)
+            __atomic_store_n(&lock->owner, thrd_current(), __ATOMIC_RELAXED);
 #else
             lock->owner = thrd_current();
 #endif
-            lock->owner_valid = 1;
-            lock->count = 1;
-            MEMORY_BARRIER();
+            _spin_store_i32(&lock->count, 1);
+            _spin_store_i32(&lock->owner_valid, 1);
             return 0;
         }
         if ((++spins & (MAX_SPIN - 1)) == 0) {
-            thrd_yield();
+            _spin_yield();
         }
     }
 }
 
 static inline int spin_trylock(volatile spinlock_t *lock) {
-    if (lock->owner_valid) {
-#if defined(_TTHREAD_WIN32_)
-        if (lock->owner_tid == GetCurrentThreadId()) {
-            ATOMIC_INC(&lock->count);
-            return 0;
-        }
-#else
-        if (thrd_equal(lock->owner, thrd_current())) {
-            ATOMIC_INC(&lock->count);
-            return 0;
-        }
-#endif
+    if (_spin_is_owner(lock)) {
+        ATOMIC_INC(&lock->count);
+        return 0;
     }
     if (ATOMIC_CAS(&lock->lock, 0, 1)) {
 #if defined(_TTHREAD_WIN32_)
         lock->owner_tid = GetCurrentThreadId();
+#elif defined(__GNUC__)
+        __atomic_store_n(&lock->owner, thrd_current(), __ATOMIC_RELAXED);
 #else
         lock->owner = thrd_current();
 #endif
-        lock->owner_valid = 1;
-        lock->count = 1;
-        MEMORY_BARRIER();
+        _spin_store_i32(&lock->count, 1);
+        _spin_store_i32(&lock->owner_valid, 1);
         return 0;
     }
     return 1;
 }
 
 static inline int spin_unlock(volatile spinlock_t *lock) {
-    if (!lock->owner_valid) return 1;
-#if defined(_TTHREAD_WIN32_)
-    if (lock->owner_tid != GetCurrentThreadId()) return 1;
-#else
-    if (!thrd_equal(lock->owner, thrd_current())) return 1;
-#endif
+    if (!_spin_is_owner(lock)) return 1;
     s32 new_count = ATOMIC_DEC(&lock->count);
     if (new_count == 0) {
-        MEMORY_BARRIER();
-        lock->owner_valid = 0;
+        _spin_store_i32(&lock->owner_valid, 0);
 #if defined(_TTHREAD_WIN32_)
         lock->owner_tid = 0;
+#elif defined(__GNUC__)
+        __atomic_store_n(&lock->owner, (thrd_t) 0, __ATOMIC_RELEASE);
 #else
         lock->owner = (thrd_t) 0;
 #endif
-        ATOMIC_CAS(&lock->lock, 1, 0);
+        _spin_store_i32(&lock->lock, 0);
     }
     return 0;
 }
@@ -259,7 +283,7 @@ static inline int spin_lock_adaptive(volatile spinlock_t *lock) {
         }
         // 自旋失败，指数退避
         spin = spin < MAX_SPIN ? spin * 2 : MAX_SPIN; // min(spin * 2, MAX_SPIN);
-        thrd_yield(); // 或者使用 nanosleep
+        _spin_yield(); // 或者使用 nanosleep
     }
 }
 
@@ -273,7 +297,7 @@ static inline int spin_lock_timeout(volatile spinlock_t *lock, int timeout_ms) {
     s64 start = current_timestamp();
     while ((current_timestamp() - start) < timeout_ms) {
         if (spin_trylock(lock) == 0) return 0;
-        thrd_yield();
+        _spin_yield();
     }
     return ETIMEDOUT;
 }
