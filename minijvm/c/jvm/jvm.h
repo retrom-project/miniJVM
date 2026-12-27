@@ -1429,6 +1429,7 @@ struct _JavaThreadInfo {
     spinlock_t lock;
     u16 volatile suspend_count; //for jdwp suspend ,>0 suspend, ==0 resume
     u16 volatile no_pause; //can't pause when clinit
+    s32 class_load_depth; //recursive classes_load_get_without_resolve depth owned by this thread
     u8 volatile thread_status;
     u8 volatile is_suspend;
     u8 volatile is_unparked;

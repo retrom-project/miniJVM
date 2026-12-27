@@ -2104,19 +2104,32 @@ JClass *load_class(Instance *jloader, Utf8String *pClassName, Runtime *runtime) 
            so GC and browser pause requests cannot deadlock on it. */
         {
             s32 unlocked = 0;
+            s32 released_load_depth = (runtime && runtime->thrd_info) ? runtime->thrd_info->class_load_depth : 0;
             JavaThreadInfo *owner = (JavaThreadInfo *) (intptr_t) thrd_current();
             while (jvm->threadlock.owner_thread == owner && jvm->threadlock.count > 0) {
                 vm_share_unlock(jvm);
                 unlocked++;
             }
-            if (unlocked > 0) __atomic_sub_fetch(&jvm->class_load_depth, 1, __ATOMIC_SEQ_CST);
-            const u8 was_blocking = runtime->thrd_info->is_blocking;
-            jthread_block_enter(runtime);
-            bytebuf = load_file_from_classpath(pcl, classFilePath); //load class from classloader
-            if (!was_blocking) jthread_block_exit(runtime);
+            if (unlocked > 0 && released_load_depth > 0) {
+                runtime->thrd_info->class_load_depth -= released_load_depth;
+                __atomic_sub_fetch(&jvm->class_load_depth, released_load_depth, __ATOMIC_SEQ_CST);
+            } else {
+                released_load_depth = 0;
+            }
+            if (runtime && runtime->thrd_info) {
+                const u8 was_blocking = runtime->thrd_info->is_blocking;
+                jthread_block_enter(runtime);
+                bytebuf = load_file_from_classpath(pcl, classFilePath); //load class from classloader
+                if (!was_blocking) jthread_block_exit(runtime);
+            } else {
+                bytebuf = load_file_from_classpath(pcl, classFilePath);
+            }
             if (unlocked > 0) {
                 for (s32 i = 0; i < unlocked; i++) vm_share_lock(jvm);
-                __atomic_add_fetch(&jvm->class_load_depth, 1, __ATOMIC_SEQ_CST);
+                if (released_load_depth > 0) {
+                    runtime->thrd_info->class_load_depth += released_load_depth;
+                    __atomic_add_fetch(&jvm->class_load_depth, released_load_depth, __ATOMIC_SEQ_CST);
+                }
             }
         }
         utf8_destroy(classFilePath);
@@ -2146,14 +2159,25 @@ JClass *load_class(Instance *jloader, Utf8String *pClassName, Runtime *runtime) 
                    every lock level owned by this thread while it reads and
                    inflates the MIDlet JAR, then restore the original depth. */
                 s32 unlocked = 0;
+                s32 released_load_depth = (runtime && runtime->thrd_info) ? runtime->thrd_info->class_load_depth : 0;
                 JavaThreadInfo *owner = (JavaThreadInfo *) (intptr_t) thrd_current();
-                do {
+                while (jvm->threadlock.owner_thread == owner &&
+                        jvm->threadlock.count > 0) {
                     vm_share_unlock(jvm);
                     unlocked++;
-                } while (jvm->threadlock.owner_thread == owner &&
-                        jvm->threadlock.count > 0);
+                }
+                if (unlocked > 0 && released_load_depth > 0) {
+                    runtime->thrd_info->class_load_depth -= released_load_depth;
+                    __atomic_sub_fetch(&jvm->class_load_depth, released_load_depth, __ATOMIC_SEQ_CST);
+                } else {
+                    released_load_depth = 0;
+                }
                 s32 ret = execute_method_impl(jvm->shortcut.launcher_loadClass, runtime);
-                while (unlocked-- > 0) vm_share_lock(jvm);
+                for (s32 i = 0; i < unlocked; i++) vm_share_lock(jvm);
+                if (unlocked > 0 && released_load_depth > 0) {
+                    runtime->thrd_info->class_load_depth += released_load_depth;
+                    __atomic_add_fetch(&jvm->class_load_depth, released_load_depth, __ATOMIC_SEQ_CST);
+                }
                 if (!ret) {
                     Instance *ins_of_clazz = pop_ref(runtime->stack);
                     if (ins_of_clazz) {

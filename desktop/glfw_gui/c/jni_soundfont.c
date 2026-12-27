@@ -185,13 +185,16 @@ static int render_messages_to_wave(tml_message *messages, const char *soundfont_
         goto cleanup;
     }
     result = (int) (current_frame * 1000 / SOUNDFONT_SAMPLE_RATE);
-    printf("[audio] SoundFont MIDI rendered: %d ms, %u bytes\n", result, data_size);
 
 cleanup:
     if (output) fclose(output);
     pthread_mutex_unlock(&soundfont_mutex);
     tml_free(messages);
-    if (result < 0) remove(wave_path);
+    if (result >= 0) {
+        printf("[audio] SoundFont MIDI rendered: %d ms, %u bytes\n", result, data_size);
+    } else {
+        remove(wave_path);
+    }
     return result;
 }
 
@@ -281,12 +284,14 @@ static int render_messages_to_memory(tml_message *messages, const char *soundfon
     *out_bytes = buffer;
     *out_size = size;
     buffer = NULL;
-    printf("[audio] SoundFont MIDI rendered: %d ms, %u bytes\n", result, data_size);
 
 cleanup:
     if (buffer) free(buffer);
     pthread_mutex_unlock(&soundfont_mutex);
     tml_free(messages);
+    if (result >= 0) {
+        printf("[audio] SoundFont MIDI rendered: %d ms, %u bytes\n", result, data_size);
+    }
     return result;
 }
 
@@ -490,6 +495,23 @@ static int browser_audio_create_impl(Runtime *runtime, Instance *media, s64 dura
             const profile = window.__j2meAudioProfile || {};
             item.profileGain = Math.max(0, Math.min(2, Number.isFinite(profile.gain) ? profile.gain : 1));
             item.masterGain = Math.max(0, Math.min(1, Number.isFinite(profile.masterGain) ? profile.masterGain : 1));
+            if (item.autoClose) {
+                let oneShots = 0;
+                let oldestOneShot = null;
+                for (const existing of root.items.values()) {
+                    if (existing.autoClose && !existing.closed) {
+                        oneShots += 1;
+                        if (!oldestOneShot) oldestOneShot = existing;
+                    }
+                }
+                if (oneShots >= 32 && oldestOneShot) {
+                    oldestOneShot.closed = true;
+                    oldestOneShot.playRequested = false;
+                    root.stop(oldestOneShot);
+                    root.stats.closes += 1;
+                    root.items.delete(oldestOneShot.id);
+                }
+            }
             root.items.set(id, item);
             root.stats.creates += 1;
             if (item.autoClose) {
@@ -574,7 +596,9 @@ static int browser_audio_start(Runtime *runtime, JClass *clazz) {
         if (item && !item.closed) {
             root.stats.starts += 1;
             item.playRequested = true;
-            item.remaining = item.loopCount < 0 ? -1 : Math.max(1, item.loopCount || 1);
+            if (item.position <= 0 || item.remaining <= 0) {
+                item.remaining = item.loopCount < 0 ? -1 : Math.max(1, item.loopCount || 1);
+            }
             root.context.resume();
             if (!item.running) root.begin(item);
         }

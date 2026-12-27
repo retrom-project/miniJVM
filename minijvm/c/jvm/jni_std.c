@@ -1402,17 +1402,12 @@ s32 java_io_PrintStream_printImpl(Runtime *runtime, JClass *clazz) {
     Instance *tmps = NULL;
     tmps = (Instance *) localvar_getRefer(runtime->localvar, 0);
     if (tmps) {
-        c8 *fieldPtr = jstring_get_value_ptr(tmps, runtime);
-        Instance *ptr = (Instance *) getFieldRefer(fieldPtr);
-        //jvm_printf("printImpl [%x]\n", arr_body);
-        if (ptr && ptr->arr_body && ptr->arr_length > 0) {
-            Utf8String *ustr = utf8_create();
-            unicode_2_utf8((u16 *) ptr->arr_body, ustr, ptr->arr_length);
-            if (ustr->length > 0) {
-                STD_BLOCKING_IO(runtime, (void) fwrite(utf8_cstr(ustr), 1, (size_t) ustr->length, stdout));
-            }
-            utf8_destroy(ustr);
+        Utf8String *ustr = utf8_create();
+        jstring_2_utf8(tmps, ustr, runtime);
+        if (ustr->length > 0) {
+            STD_BLOCKING_IO(runtime, (void) fwrite(utf8_cstr(ustr), 1, (size_t) ustr->length, stdout));
         }
+        utf8_destroy(ustr);
     }
     return 0;
 }

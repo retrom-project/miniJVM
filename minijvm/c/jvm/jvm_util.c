@@ -70,9 +70,13 @@ JClass *classes_load_get_without_resolve(Instance *jloader, Utf8String *ustr, Ru
     if (!cl) {
         vm_share_lock(jvm); //slow lock
         __atomic_add_fetch(&jvm->class_load_depth, 1, __ATOMIC_SEQ_CST);
+        if (runtime && runtime->thrd_info) runtime->thrd_info->class_load_depth++;
         cl = classes_get(jvm, jloader, ustr);
         if (!cl) {
             cl = load_class(jloader, ustr, runtime);
+        }
+        if (runtime && runtime->thrd_info && runtime->thrd_info->class_load_depth > 0) {
+            runtime->thrd_info->class_load_depth--;
         }
         __atomic_sub_fetch(&jvm->class_load_depth, 1, __ATOMIC_SEQ_CST);
         vm_share_unlock(jvm);
