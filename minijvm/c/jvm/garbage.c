@@ -496,6 +496,25 @@ s64 gc_sum_heap(GcCollector *collector) {
  * 6. When signaled to stop, changes the garbage collector thread status to `GARBAGE_THREAD_DEAD` and exits gracefully using `thrd_exit(0)`.
  */
 
+static void _gc_interruptible_sleep(GcCollector *collector, s32 total_ms) {
+#ifdef EMSCRIPTEN
+    s32 remaining = total_ms;
+    while (remaining > 0) {
+        if (collector->_garbage_thread_status == GARBAGE_THREAD_STOP ||
+            collector->dump_flag == 1 ||
+            __atomic_load_n(&web_pause_requested, __ATOMIC_ACQUIRE)) {
+            return;
+        }
+        s32 step = remaining > 5 ? 5 : remaining;
+        threadSleep(step);
+        remaining -= step;
+    }
+#else
+    (void) collector;
+    threadSleep(total_ms);
+#endif
+}
+
 s32 _gc_thread_run(void *para) {
     GcCollector *collector = (GcCollector *) para;
     MiniJVM *jvm = collector->jvm;
@@ -509,7 +528,7 @@ s32 _gc_thread_run(void *para) {
         }
 #ifdef EMSCRIPTEN
         if (_gc_service_web_pause(collector)) {
-            threadSleep(10);
+            threadSleep(5);
             continue;
         }
 #endif
@@ -519,11 +538,11 @@ s32 _gc_thread_run(void *para) {
             continue;
         }
         if (collector->_garbage_thread_status == GARBAGE_THREAD_PAUSE) {
-            threadSleep(sleep_time);
+            _gc_interruptible_sleep(collector, sleep_time);
             continue;
         }
         if (cur_mil - collector->lastgc < sleep_time) {
-            threadSleep(sleep_time);
+            _gc_interruptible_sleep(collector, sleep_time);
             continue;
         };
 
@@ -537,7 +556,7 @@ s32 _gc_thread_run(void *para) {
             _garbage_collect(collector);
             collector->lastgc = cur_mil;
         } else {
-            threadSleep(sleep_time);
+            _gc_interruptible_sleep(collector, sleep_time);
         }
     }
     collector->_garbage_thread_status = GARBAGE_THREAD_DEAD;

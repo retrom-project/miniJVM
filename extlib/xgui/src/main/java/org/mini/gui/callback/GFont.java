@@ -29,7 +29,23 @@ public class GFont {
     }
 
     void loadFont(String ttfInJarPath) {
+        if (ttfInJarPath == null) {
+            font_handle = -1;
+            return;
+        }
+        if ("Emscripten".equals(System.getProperty("os.name"))) {
+            java.io.InputStream probe = GFont.class.getResourceAsStream(ttfInJarPath);
+            if (probe == null) {
+                font_handle = -1;
+                return;
+            }
+            try { probe.close(); } catch (Exception ignored) { }
+        }
         data = GToolkit.readFileFromJar(ttfInJarPath);
+        if (data == null || data.length == 0) {
+            font_handle = -1;
+            return;
+        }
         long vg = GCallBack.getInstance().getNvContext();
         font_handle = Nanovg.nvgCreateFontMem(vg, fontName, data, data.length, 0);
         if (font_handle == -1) {

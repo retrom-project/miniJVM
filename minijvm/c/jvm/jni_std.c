@@ -27,12 +27,19 @@
 
 u32 is_random_init = FALSE;
 
+#define STD_BLOCKING_IO(runtime, operation) do { \
+    const u8 was_blocking = (runtime)->thrd_info->is_blocking; \
+    jthread_block_enter(runtime); \
+    operation; \
+    if (!was_blocking) jthread_block_exit(runtime); \
+} while (0)
+
 s32 com_sun_cldc_io_ConsoleOutputStream_write(Runtime *runtime, JClass *clazz) {
     u8 ch = (u8) localvar_getInt(runtime->localvar, 1);
 #if __JVM_OS_ANDROID__
     jvm_printf("%c", ch);
 #else
-    fprintf(stdout, "%c", ch);
+    STD_BLOCKING_IO(runtime, fprintf(stdout, "%c", ch));
 #endif
 #if _JVM_DEBUG_LOG_LEVEL > 5
     invoke_deepth(runtime);
@@ -71,7 +78,8 @@ s32 com_sun_cldc_io_ResourceInputStream_open(Runtime *runtime, JClass *clazz) {
     Instance *jstr = localvar_getRefer(runtime->localvar, 0);
     Utf8String *path = utf8_create();
     jstring_2_utf8(jstr, path, runtime);
-    ByteBuf *buf = load_file_from_classpath(runtime->jvm->boot_classloader, path);
+    ByteBuf *buf = NULL;
+    STD_BLOCKING_IO(runtime, buf = load_file_from_classpath(runtime->jvm->boot_classloader, path));
     if (buf) {
         s32 _j_t_bytes = buf->wp;
         Instance *_arr = jarray_create_by_type_index(runtime, _j_t_bytes, DATATYPE_BYTE);
@@ -1397,14 +1405,13 @@ s32 java_io_PrintStream_printImpl(Runtime *runtime, JClass *clazz) {
         c8 *fieldPtr = jstring_get_value_ptr(tmps, runtime);
         Instance *ptr = (Instance *) getFieldRefer(fieldPtr);
         //jvm_printf("printImpl [%x]\n", arr_body);
-        if (ptr && ptr->arr_body) {
-            u16 *jchar_arr = (u16 *) ptr->arr_body;
-            s32 i = 0;
-            for (; i < ptr->arr_length; i++) {
-                u16 ch = jchar_arr[i];
-                //swap_endian_little_big((u8*)&ch, sizeof(ch));
-                printf("%c", ch);
+        if (ptr && ptr->arr_body && ptr->arr_length > 0) {
+            Utf8String *ustr = utf8_create();
+            unicode_2_utf8((u16 *) ptr->arr_body, ustr, ptr->arr_length);
+            if (ustr->length > 0) {
+                STD_BLOCKING_IO(runtime, (void) fwrite(utf8_cstr(ustr), 1, (size_t) ustr->length, stdout));
             }
+            utf8_destroy(ustr);
         }
     }
     return 0;

@@ -43,7 +43,9 @@ public class GDesktop extends GPanel implements GCallbackUI {
         setLocation(0, 0);
         cmdHandler = new GCmdHandler();
         add(cmdHandler);
-        splashImg = GToolkit.getCachedImageFromJar("/res/clogo.png");
+        splashImg = "Emscripten".equals(System.getProperty("os.name"))
+                ? null
+                : GToolkit.getCachedImageFromJar("/res/clogo.png");
     }
 
 

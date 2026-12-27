@@ -2096,10 +2096,34 @@ JClass *load_class(Instance *jloader, Utf8String *pClassName, Runtime *runtime) 
         ByteBuf *bytebuf = NULL;
         PeerClassLoader *pcl = jloader ? classLoaders_find_by_instance(jvm, jloader) : jvm->boot_classloader;
 
-
-        utf8_append_c(clsName, ".class");
-        bytebuf = load_file_from_classpath(pcl, clsName); //load class from classloader
-        if (bytebuf != NULL) {
+        Utf8String *classFilePath = utf8_create_copy(clsName);
+        utf8_append_c(classFilePath, ".class");
+        /* Classpath reads may synchronously proxy filesystem/ZIP I/O to the
+           browser thread. Release any recursive VM coordination lock levels
+           owned by this thread and enter a blocking safepoint around the I/O
+           so GC and browser pause requests cannot deadlock on it. */
+        {
+            s32 unlocked = 0;
+            JavaThreadInfo *owner = (JavaThreadInfo *) (intptr_t) thrd_current();
+            while (jvm->threadlock.owner_thread == owner && jvm->threadlock.count > 0) {
+                vm_share_unlock(jvm);
+                unlocked++;
+            }
+            if (unlocked > 0) __atomic_sub_fetch(&jvm->class_load_depth, 1, __ATOMIC_SEQ_CST);
+            const u8 was_blocking = runtime->thrd_info->is_blocking;
+            jthread_block_enter(runtime);
+            bytebuf = load_file_from_classpath(pcl, classFilePath); //load class from classloader
+            if (!was_blocking) jthread_block_exit(runtime);
+            if (unlocked > 0) {
+                for (s32 i = 0; i < unlocked; i++) vm_share_lock(jvm);
+                __atomic_add_fetch(&jvm->class_load_depth, 1, __ATOMIC_SEQ_CST);
+            }
+        }
+        utf8_destroy(classFilePath);
+        tmpclazz = classes_get(jvm, jloader, clsName);
+        if (tmpclazz != NULL) {
+            if (bytebuf != NULL) bytebuf_destroy(bytebuf);
+        } else if (bytebuf != NULL) {
             tmpclazz = class_parse(jloader, bytebuf, runtime);
             bytebuf_destroy(bytebuf);
         } else if (jloader) {

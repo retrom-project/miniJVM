@@ -3,7 +3,9 @@
 #include "jvm_util.h"
 
 extern s32 org_mini_fs_InnerFile_openFile(Runtime *, JClass *);
+extern s32 org_mini_fs_InnerFile_delete0(Runtime *, JClass *);
 extern s32 org_mini_zip_ZipFile_getEntryIndex0(Runtime *, JClass *);
+extern s32 com_sun_cldc_io_ResourceInputStream_open(Runtime *, JClass *);
 static Runtime runtime;
 static JavaThreadInfo thread;
 static int calls;
@@ -34,6 +36,15 @@ int main(void) {
         assert(thread.is_blocking == nested && "ZIP cleared an inherited blocking state");
     }
     assert(calls >= 4);
+    /* Missing paths must not trigger uninitialized stat() reads. */
+    Utf8String *missing = utf8_create_c("/nonexistent-j2me-dir-check-0000");
+    assert(isDir(missing) == 0);
+    utf8_destroy(missing);
+    thread.is_blocking = 0;
+    stack.sp = operands;
+    org_mini_fs_InnerFile_delete0(&runtime, NULL);
+    assert(pop_int(&stack) == -1);
+    assert(thread.is_blocking == 0);
     puts("NATIVE_IO_SAFEPOINT_VERIFIED");
     return 0;
 }
