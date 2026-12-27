@@ -22,10 +22,12 @@ extern "C" {
  * native I/O belongs in this scope: Java allocation/field writes resume after
  * the safepoint. JNI parameters and any result arrays remain rooted. */
 #define JNI_BLOCKING_IO(runtime, operation) do { \
-    const u8 was_blocking = (runtime)->thrd_info->is_blocking; \
-    jthread_block_enter(runtime); \
+    Runtime *const jni_io_rt = (runtime); \
+    const u8 jni_io_can_block = (jni_io_rt && jni_io_rt->thrd_info) ? 1 : 0; \
+    const u8 jni_io_was_blocking = jni_io_can_block ? jni_io_rt->thrd_info->is_blocking : 1; \
+    if (jni_io_can_block) jthread_block_enter(jni_io_rt); \
     operation; \
-    if (!was_blocking) jthread_block_exit(runtime); \
+    if (jni_io_can_block && !jni_io_was_blocking) jthread_block_exit(jni_io_rt); \
 } while (0)
 
 #define  SOCK_OP_TYPE_NON_BLOCK   0

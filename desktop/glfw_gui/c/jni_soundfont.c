@@ -17,10 +17,12 @@
 #include "jni_soundfont.h"
 
 #define SOUNDFONT_BLOCKING_IO(runtime, operation) do { \
-    const u8 was_blocking = (runtime)->thrd_info->is_blocking; \
-    jthread_block_enter(runtime); \
+    Runtime *const sf_io_rt = (runtime); \
+    const u8 sf_io_can_block = (sf_io_rt && sf_io_rt->thrd_info) ? 1 : 0; \
+    const u8 sf_io_was_blocking = sf_io_can_block ? sf_io_rt->thrd_info->is_blocking : 1; \
+    if (sf_io_can_block) jthread_block_enter(sf_io_rt); \
     operation; \
-    if (!was_blocking) jthread_block_exit(runtime); \
+    if (sf_io_can_block && !sf_io_was_blocking) jthread_block_exit(sf_io_rt); \
 } while (0)
 
 #define SOUNDFONT_SAMPLE_RATE 22050

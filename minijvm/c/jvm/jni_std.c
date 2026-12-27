@@ -28,10 +28,12 @@
 u32 is_random_init = FALSE;
 
 #define STD_BLOCKING_IO(runtime, operation) do { \
-    const u8 was_blocking = (runtime)->thrd_info->is_blocking; \
-    jthread_block_enter(runtime); \
+    Runtime *const std_io_rt = (runtime); \
+    const u8 std_io_can_block = (std_io_rt && std_io_rt->thrd_info) ? 1 : 0; \
+    const u8 std_io_was_blocking = std_io_can_block ? std_io_rt->thrd_info->is_blocking : 1; \
+    if (std_io_can_block) jthread_block_enter(std_io_rt); \
     operation; \
-    if (!was_blocking) jthread_block_exit(runtime); \
+    if (std_io_can_block && !std_io_was_blocking) jthread_block_exit(std_io_rt); \
 } while (0)
 
 s32 com_sun_cldc_io_ConsoleOutputStream_write(Runtime *runtime, JClass *clazz) {

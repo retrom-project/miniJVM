@@ -5,6 +5,7 @@
 extern s32 org_mini_fs_InnerFile_openFile(Runtime *, JClass *);
 extern s32 org_mini_fs_InnerFile_delete0(Runtime *, JClass *);
 extern s32 org_mini_zip_ZipFile_getEntryIndex0(Runtime *, JClass *);
+extern s32 com_sun_cldc_io_ConsoleOutputStream_write(Runtime *, JClass *);
 extern s32 com_sun_cldc_io_ResourceInputStream_open(Runtime *, JClass *);
 static Runtime runtime;
 static JavaThreadInfo thread;
@@ -45,6 +46,14 @@ int main(void) {
     org_mini_fs_InnerFile_delete0(&runtime, NULL);
     assert(pop_int(&stack) == -1);
     assert(thread.is_blocking == 0);
+    /* Null thrd_info must be guarded without dereference in JNI/STD blocking IO. */
+    runtime.thrd_info = NULL;
+    stack.sp = operands;
+    org_mini_fs_InnerFile_delete0(&runtime, NULL);
+    assert(pop_int(&stack) == -1);
+    localvar_setInt(variables, 1, '\n');
+    com_sun_cldc_io_ConsoleOutputStream_write(&runtime, NULL);
+    runtime.thrd_info = &thread;
     puts("NATIVE_IO_SAFEPOINT_VERIFIED");
     return 0;
 }
